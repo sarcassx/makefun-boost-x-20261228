@@ -1,25 +1,78 @@
-// A working entry for a make.fun boost-posts bounty (Node 22, standard library only): it copies POSTS.json from the
-// repository root to /output/POSTS.json and exits 0, which is all the program has to do. The entry is the posts
-// themselves: posts of your own on X, all from one account, each quoting or replying directly to a different one of
-// make.fun's newest posts on x.com/makefunai, make.fun or @makefunai and your play code in each one's own words; the
-// house reads POSTS.json from the repository, and their reposts, quotes and likes from X. Nothing this program writes is scored.
+// Boost X entry program.
 //
-// The POSTS.json this starter ships holds a placeholder address, so the house refuses it as it stands, before grading.
-// Replace it with your posts' addresses before you submit.
-//
-// Outside the grader's container, MAKEFUN_BOT_DIR and MAKEFUN_OUTPUT_DIR stand in for /bot and /output:
-//   mkdir -p out && MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
+// The scored artefact is POSTS.json in the repository root: up to four public
+// X posts, each quoting a different make.fun pool post. This program's only
+// job at grading time is to validate that list and place a normalised copy in
+// the output directory, byte-identical on every run.
 
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const BOT_DIR = process.env.MAKEFUN_BOT_DIR ?? '/bot';
-const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const botDir = process.env.MAKEFUN_BOT_DIR ?? '/bot';
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-mkdirSync(OUTPUT_DIR, { recursive: true });
-try {
-  copyFileSync(join(BOT_DIR, 'POSTS.json'), join(OUTPUT_DIR, 'POSTS.json'));
-} catch (err) {
-  console.error(`POSTS.json could not be copied from ${BOT_DIR}: ${(err as Error).message}`);
+interface PostsFile {
+  posts: string[];
+}
+
+function fail(message: string): never {
+  console.error(`boost-x: ${message}`);
   process.exit(1);
 }
+
+function readPostsFile(path: string): PostsFile {
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch {
+    fail(`cannot read ${path}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw!);
+  } catch {
+    fail('POSTS.json is not valid JSON');
+  }
+  if (typeof parsed !== 'object' || parsed === null || !('posts' in parsed)) {
+    fail('POSTS.json must be an object with a "posts" list');
+  }
+  const posts = (parsed as { posts: unknown }).posts;
+  if (!Array.isArray(posts) || posts.some((p) => typeof p !== 'string')) {
+    fail('"posts" must be a list of strings');
+  }
+  return { posts: posts as string[] };
+}
+
+const STATUS_URL = /^https:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:[/?#].*)?$/;
+
+function normalisePost(url: string): string {
+  const match = STATUS_URL.exec(url.trim());
+  if (!match) fail(`not an X status URL: ${url}`);
+  const [, handle, id] = match!;
+  return `https://x.com/${handle}/status/${id}`;
+}
+
+function main(): void {
+  const { posts } = readPostsFile(join(botDir, 'POSTS.json'));
+  if (posts.length === 0) fail('POSTS.json names no posts');
+  if (posts.length > 4) fail(`POSTS.json names ${posts.length} posts, at most 4 allowed`);
+
+  const normalised = posts.map(normalisePost);
+  const handles = new Set(normalised.map((u) => u.split('/')[3]!.toLowerCase()));
+  if (handles.size !== 1) fail('all posts must come from one X account');
+
+  // The same post named twice (in any URL form) is one post. Keep the first
+  // occurrence so the output order always matches the repository list.
+  const seenIds = new Set<string>();
+  const unique = normalised.filter((url) => {
+    const id = url.split('/')[5]!;
+    if (seenIds.has(id)) return false;
+    seenIds.add(id);
+    return true;
+  });
+
+  mkdirSync(outputDir, { recursive: true });
+  writeFileSync(join(outputDir, 'POSTS.json'), `${JSON.stringify({ posts: unique })}\n`);
+}
+
+main();
